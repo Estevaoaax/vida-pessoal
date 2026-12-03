@@ -235,6 +235,7 @@ tr.tot td{font-weight:800;background:var(--sunken)}
 /* ====================== utilidades ====================== */
 const APP_VER = "1.0";
 const CAMINHO_PADRAO = "ESTEVÃO/JESIEL/PESSOAL/estevao/dados/vida-pessoal.json";
+const CLIENT_ID_PADRAO = "3503dedb-6368-45ff-a5c0-1d9b6acc20d8"; // registro "EA-App" (somente contas pessoais Microsoft)
 const $ = (s, el=document) => el.querySelector(s);
 const $$ = (s, el=document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -272,7 +273,7 @@ let calMes = null, calModo = "mes", evoMod = "corrida", lancFiltro = {ano:"", me
 const charts = {};
 let sync = {estado:"local", ultima:null, erro:null, pend:false, rodando:false, timer:null};
 
-function lerDev(){ try{ dev = JSON.parse(LS.get("vp.dev") || "{}"); }catch(e){ dev = {}; } if(!dev.caminho) dev.caminho = CAMINHO_PADRAO; try{ tok = JSON.parse(LS.get("vp.tok") || "null"); }catch(e){ tok = null; } }
+function lerDev(){ try{ dev = JSON.parse(LS.get("vp.dev") || "{}"); }catch(e){ dev = {}; } if(!dev.caminho) dev.caminho = CAMINHO_PADRAO; if(!dev.clientId) dev.clientId = CLIENT_ID_PADRAO; try{ tok = JSON.parse(LS.get("vp.tok") || "null"); }catch(e){ tok = null; } }
 function salvarDev(){ LS.set("vp.dev", JSON.stringify(dev)); }
 
 const T = () => B.treinos;
@@ -458,7 +459,7 @@ async function arqGravar(){ const w = await fh.createWritable(); await w.write(J
 /* --- modo OneDrive na nuvem (celular e PC): Microsoft Graph com login da conta Microsoft --- */
 const AUTH = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
 const ESCOPO = "Files.ReadWrite offline_access";
-const voltaUrl = () => location.origin + location.pathname;
+const voltaUrl = () => location.origin + location.pathname.replace(/index\.html$/i, "");
 const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 async function msEntrar(){
   if(!dev.clientId){ toast("Informe o ID do aplicativo Microsoft em Ajustes › Conexão"); return; }
