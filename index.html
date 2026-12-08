@@ -168,6 +168,18 @@ tr.tot td{font-weight:800;background:var(--sunken)}
   .printhead{display:block!important}
 }
 .printhead{display:none;margin-bottom:12px}
+/* Cartão (fatura PDF + provisões) */
+.cc-tw{max-height:none}
+.cc-t td,.cc-t th{padding:3px 4px}
+.cc-t .cc-nome{position:sticky;left:0;background:var(--surface);z-index:1;min-width:190px;max-width:260px}
+.cc-t th.cc-nome{background:var(--sunken);z-index:2}
+.cc-t tr.tot .cc-nome{background:var(--sunken)}
+.cc-in{width:78px;text-align:right;border:1px solid transparent;background:transparent;border-radius:6px;padding:4px 5px;font-variant-numeric:tabular-nums;font-size:13.5px;color:var(--fg)}
+.cc-in:hover,.cc-txt:hover{border-color:var(--line)}
+.cc-in:focus,.cc-txt:focus{border-color:var(--coral);background:var(--surface);outline:none}
+.cc-txt{width:100%;border:1px solid transparent;background:transparent;border-radius:6px;padding:4px 5px;font-weight:600;font-size:13.5px;color:var(--fg)}
+.cc-info{display:block;font-size:11px;padding-left:6px}
+.cc-sec td{background:var(--navy-2);color:#fff;font-weight:700;font-size:12px;letter-spacing:.4px;text-transform:uppercase;position:static}
 /* Gestão mensal (formato da planilha) */
 .gm{padding:0;overflow:hidden}
 .gm-h{background:#0B0D18;color:#fff;text-align:center;font-weight:700;padding:9px 12px;font-size:15px}
@@ -374,7 +386,7 @@ const desviosSemFca = () => desvios().filter(d => !d.fca).length;
 /* ====================== mesclagem (PC × celular) ====================== */
 const COLS = {
   treinos:["registros","notas","fca"],
-  financeiro:["contas","pagamentos","orcamento","cartao","reservas","parcelados","seriesReal"],
+  financeiro:["contas","pagamentos","orcamento","cartao","cartaoLinhas","faturas","reservas","parcelados","seriesReal"],
   leitura:["livros","estudos","colecoes","emprestimos","links"],
   agenda:["tarefas"],
   calendario:["marcos","eventos"]
@@ -1054,7 +1066,11 @@ const gmVencida = o => !o.pago && o.dia && gmVence(o) < IX.hoje;
 const finVencidas = mes => gmSaidas(mes).filter(gmVencida);
 function totOrc(mes){ const L = orcMes(mes); const s = (t,k) => L.filter(o => o.tipo === t).reduce((a,o) => a + (k === "previsto" ? valorLinha(o) : (Number(o[k])||0)), 0);
   return {n:L.length, entP:s("entrada","previsto"), saiP:s("saida","previsto"), entR:s("entrada","realizado"), saiR:s("saida","realizado"), temReal:L.some(o => o.realizado != null)}; }
-const cartaoMes = mes => ativos(FIN().cartao).filter(c => c.mes === mes).reduce((a,c) => a + Number(c.valor||0), 0);
+/* Cartão: linhas (parcelas lidas das faturas + provisões) com um valor por mês; fatura fechada (PDF) prevalece no mês dela */
+const linhasCartao = () => ativos(FIN().cartaoLinhas);
+const faturaDoMes = mes => ativos(FIN().faturas).find(f => f.mes === mes) || null;
+const somaLinhasMes = mes => { const vivas = new Set(linhasCartao().map(l => l.id)); return ativos(FIN().cartao).filter(c => c.mes === mes && c.linha && vivas.has(c.linha)).reduce((a,c) => a + Number(c.valor||0), 0); };
+const cartaoMes = mes => { const f = faturaDoMes(mes); return f && f.total != null ? f.total : somaLinhasMes(mes); };
 const orcItem = (mes, re) => orcMes(mes).find(o => re.test(o.item));
 function serie(nome){
   const base = (FIN().series?.[nome] || []).map(x => ({...x}));
@@ -1187,26 +1203,152 @@ ACOES.copiarOrc = el => { const de = el.dataset.de; for(const o of orcMes(de)) F
 ACOES.novoOrc = () => formModal(`Nova linha · ${nomeMes(NAV.fin)}`, [{k:"tipo", l:"Tipo", t:"sel", op:[["saida","Saída"],["entrada","Entrada"]]}, {k:"item", l:"Item", req:1}, {k:"dia", l:"Dia (opcional)", t:"num"}, {k:"previsto", l:"Previsto (R$)", t:"num"}],
   {tipo:"saida"}, v => salvarReg(FIN().orcamento, {id:uid("orc"), mes:NAV.fin, realizado:null, ordem:99, ...v}));
 
+/* ---------- Cartão: fatura em PDF + provisões ---------- */
+const hashStr = s => { let h = 5381; for(const ch of String(s)) h = ((h << 5) + h + ch.charCodeAt(0)) >>> 0; return h.toString(36); };
+const celulaId = (lid, mes) => `cc-${lid}-${mes}`;
+function valorCelula(lid, mes){ const c = FIN().cartao.find(x => x.id === celulaId(lid, mes) && !x.del); return c ? Number(c.valor) : null; }
+function setCelula(lid, mes, valor, t){
+  t = t || agora(); const id = celulaId(lid, mes); let c = FIN().cartao.find(x => x.id === id);
+  if(valor == null || valor === 0){ if(c && !c.del){ c.del = true; c.upd = t; } return; }
+  if(c){ c.valor = valor; c.del = false; c.upd = t; } else FIN().cartao.push({id, linha:lid, mes, valor, upd:t, del:false});
+}
+function migrarCartao(){ // uma vez: desliga o cartão vindo da planilha e converte o que foi lançado à mão
+  const F = FIN(); if(F.config.cartaoV2) return false; const t = agora();
+  for(const c of ativos(F.cartao).filter(c => !c.linha)){
+    c.del = true; c.upd = t;
+    if(/^cc-imp|^cc2-/.test(c.id)) continue;
+    const lid = "cl-m-" + hashStr(norm(c.descricao));
+    if(!F.cartaoLinhas.some(l => l.id === lid)) F.cartaoLinhas.push({id:lid, nome:c.descricao, origem:"manual", ordem:F.cartaoLinhas.length + 1, upd:t, del:false});
+    setCelula(lid, c.mes, (valorCelula(lid, c.mes) || 0) + Number(c.valor || 0), t);
+  }
+  F.config.cartaoV2 = true; F.config.upd = t; return true;
+}
+let ccMeses = 12;
 RENDER["fin-cartao"] = () => {
-  const m0 = NAV.fin; const meses = Array.from({length:9}, (_,i) => addMes(m0, i));
-  const C = ativos(FIN().cartao).filter(c => meses.includes(c.mes));
-  const desc = [...new Set(C.map(c => c.descricao))];
-  const val = (d, m) => C.filter(c => c.descricao === d && c.mes === m).reduce((a,c) => a + Number(c.valor||0), 0);
+  const m0 = NAV.fin; const meses = Array.from({length:ccMeses}, (_,i) => addMes(m0, i));
+  const L = linhasCartao(); const LF = L.filter(l => l.origem === "fatura").sort((a,b) => a.nome.localeCompare(b.nome)); const LM = L.filter(l => l.origem !== "fatura").sort((a,b) => (a.ordem||0) - (b.ordem||0));
+  const visiveisF = LF.filter(l => meses.some(m => valorCelula(l.id, m)));
+  const cel = (l, m) => `<td class="n"><input class="cc-in" inputmode="decimal" value="${v2(valorCelula(l.id, m))}" data-xc="ccVal" data-l="${l.id}" data-m="${m}" placeholder="·"></td>`;
+  const linhaF = l => `<tr><td class="cc-nome"><input class="cc-txt" value="${esc(l.nome)}" data-xc="ccNome" data-l="${l.id}">${l.parc ? `<span class="muted cc-info">${l.parc.x}/${l.parc.y} na fatura de ${mesCurto(l.parc.mesFatura)}</span>` : ""}</td>${meses.map(m => cel(l, m)).join("")}<td class="noprint"><button class="btn sm" data-x="ccDel" data-l="${l.id}" title="Excluir linha">✕</button></td></tr>`;
+  const linhaM = l => `<tr><td class="cc-nome"><input class="cc-txt" value="${esc(l.nome)}" data-xc="ccNome" data-l="${l.id}" placeholder="Nome da provisão"></td>${meses.map(m => cel(l, m)).join("")}<td class="noprint"><button class="btn sm" data-x="ccDel" data-l="${l.id}" title="Excluir linha">✕</button></td></tr>`;
   const tot = meses.map(m => cartaoMes(m)); const orc = meses.map(m => orcItem(m, /^cart[aã]o$/i)?.previsto ?? null);
+  const fat = meses.map(m => faturaDoMes(m));
+  const F = ativos(FIN().faturas).sort((a,b) => b.mes.localeCompare(a.mes));
+  const ncol = meses.length + 2;
   return `<section class="card">
-    <div class="row" style="margin-bottom:12px">${mesNav("fin", m0)}<span class="sp"></span><button class="btn sm pri noprint" data-x="novaCompra">+ Compra / assinatura</button></div>
-    <p class="sub">Fatura projetada por mês: compras parceladas e assinaturas. Toque num valor para alterar. A linha “Orçado” vem do item Cartão do orçamento de cada mês.</p>
-    <div class="tw"><table><thead><tr><th>Compra / assinatura</th>${meses.map(m => `<th class="n">${mesCurto(m)}</th>`).join("")}</tr></thead><tbody>
-    ${desc.map(d => `<tr><td>${esc(d)}</td>${meses.map(m => { const v = val(d, m); return `<td class="n" data-x="editCartao" data-d="${esc(d)}" data-m="${m}" style="cursor:pointer">${v ? nf(v,2) : `<span class="muted">·</span>`}</td>`; }).join("")}</tr>`).join("") || `<tr><td colspan="10" class="empty">Nenhuma compra nesses meses.</td></tr>`}
-    <tr class="tot"><td>Total da fatura</td>${tot.map((v,i) => { const o = orc[i]; const f = o ? (v <= o ? "good" : v <= o*1.1 ? "warn" : "bad") : ""; return `<td class="n">${f ? `<span class="pill ${f}">${nf(v,0)}</span>` : nf(v,0)}</td>`; }).join("")}</tr>
-    <tr><td class="muted">Orçado</td>${orc.map(o => `<td class="n muted">${o != null ? nf(o,0) : "—"}</td>`).join("")}</tr>
-    </tbody></table></div></section>`;
+    <div class="row" style="margin-bottom:12px">${mesNav("fin", m0)}<span class="sp"></span>
+      <button class="btn sm pri noprint" data-x="ccPdf">Carregar fatura (PDF)</button><button class="btn sm noprint" data-x="ccNova">+ Linha de provisão</button></div>
+    <div class="rule"><b>Como funciona:</b> carregue a fatura fechada em PDF e o sistema lança sozinho as <b>parcelas futuras</b> das compras parceladas. Nas <b>provisões</b> você cria quantas linhas quiser, dá o nome e digita o valor de cada mês. Tudo é editável. No mês de uma fatura carregada, o total é o da própria fatura; nos demais, é a soma das linhas.</div>
+    <div class="tw cc-tw"><table class="cc-t"><thead><tr><th class="cc-nome">Linha</th>${meses.map(m => `<th class="n">${mesCurto(m)}</th>`).join("")}<th class="noprint"></th></tr></thead><tbody>
+      <tr class="cc-sec"><td colspan="${ncol}">Parcelas futuras das faturas (PDF)</td></tr>
+      ${visiveisF.map(linhaF).join("") || `<tr><td colspan="${ncol}" class="empty">Nenhuma parcela futura nesses meses. Use “Carregar fatura (PDF)”.</td></tr>`}
+      <tr class="cc-sec"><td colspan="${ncol}">Provisões</td></tr>
+      ${LM.map(linhaM).join("") || `<tr><td colspan="${ncol}" class="empty">Nenhuma provisão. Use “+ Linha de provisão”.</td></tr>`}
+      <tr class="muted"><td class="cc-nome">Fatura fechada (PDF)</td>${fat.map(f => `<td class="n">${f && f.total != null ? nf(f.total,2) : "—"}</td>`).join("")}<td class="noprint"></td></tr>
+      <tr class="tot"><td class="cc-nome">Total do cartão no mês</td>${tot.map((v,i) => { const o = orc[i]; const f = o ? (v <= o ? "good" : v <= o*1.1 ? "warn" : "bad") : ""; return `<td class="n">${f ? `<span class="pill ${f}">${nf(v,0)}</span>` : nf(v,0)}</td>`; }).join("")}<td class="noprint"></td></tr>
+      <tr><td class="cc-nome muted">Orçado (Gestão Mensal)</td>${orc.map(o => `<td class="n muted">${o != null ? nf(o,0) : "—"}</td>`).join("")}<td class="noprint"></td></tr>
+      <tr><td class="cc-nome muted">Folga (orçado − total)</td>${orc.map((o,i) => `<td class="n">${o != null ? `<span class="${o - tot[i] >= 0 ? "dg" : "db"}">${nf(o - tot[i],0)}</span>` : "—"}</td>`).join("")}<td class="noprint"></td></tr>
+    </tbody></table></div>
+    <div class="row noprint" style="margin-top:8px"><span class="muted" style="font-size:12.5px">Mostrando ${ccMeses} meses a partir de ${nomeMes(m0)}.</span><span class="sp"></span><div class="seg">${[6,12,18].map(n => `<button class="${ccMeses===n?"on":""}" data-x="ccJan" data-n="${n}">${n} meses</button>`).join("")}</div></div>
+  </section>
+  <section class="card" style="margin-top:14px"><h2>Faturas carregadas</h2>
+    ${F.length ? `<table><thead><tr><th>Mês da fatura</th><th class="n">Total</th><th class="n">Parcelas lidas</th><th>Arquivo</th><th class="noprint"></th></tr></thead><tbody>${F.map(f => `<tr><td>${nomeMes(f.mes)}</td><td class="n">${f.total != null ? brl(f.total) : "—"}</td><td class="n">${f.parcelas ?? "—"}</td><td>${esc(f.arquivo || "")}</td><td class="noprint"><button class="btn sm" data-x="ccFatDel" data-id="${f.id}">Remover</button></td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nenhuma fatura carregada ainda.</div>`}
+  </section>`;
 };
-ACOES.novaCompra = () => formModal("Nova compra ou assinatura", [{k:"descricao", l:"Descrição", req:1}, {k:"valor", l:"Valor por mês / parcela (R$)", t:"num", req:1}, {k:"inicio", l:"Primeiro mês na fatura", t:"mes", req:1}, {k:"n", l:"Nº de parcelas (meses)", t:"num", req:1}],
-  {inicio:NAV.fin, n:1}, v => { for(let i = 0; i < Math.max(1, Math.round(v.n)); i++) FIN().cartao.push({id:uid("cc"), descricao:v.descricao, mes:addMes(v.inicio, i), valor:v.valor, upd:agora(), del:false}); });
-ACOES.editCartao = el => { const d = el.dataset.d, m = el.dataset.m; const L = ativos(FIN().cartao).filter(c => c.descricao === d && c.mes === m); const atual = L.reduce((a,c) => a + Number(c.valor||0), 0);
-  const r = prompt(`${d} · ${nomeMes(m)}\nValor (0 para remover):`, fmtIn(atual)); if(r == null) return; const v = numIn(r) || 0;
-  L.forEach(c => { c.del = true; c.upd = agora(); }); if(v) FIN().cartao.push({id:uid("cc"), descricao:d, mes:m, valor:v, upd:agora(), del:false}); alterou(); };
+ACOES.ccJan = el => { ccMeses = +el.dataset.n; render(); };
+ACOES_C.ccVal = el => { setCelula(el.dataset.l, el.dataset.m, numIn(el.value)); alterou(); };
+ACOES_C.ccNome = el => { const l = FIN().cartaoLinhas.find(x => x.id === el.dataset.l); if(!l) return; const v = el.value.trim(); if(!v){ el.value = l.nome; return; } l.nome = v; l.upd = agora(); alterou(); };
+ACOES.ccDel = el => { const l = FIN().cartaoLinhas.find(x => x.id === el.dataset.l); if(!l || !confirm(`Excluir a linha "${l.nome}" e os valores dela?`)) return; const t = agora();
+  l.del = true; l.upd = t; for(const c of FIN().cartao) if(c.linha === l.id && !c.del){ c.del = true; c.upd = t; } alterou(); };
+ACOES.ccNova = () => formModal("Nova linha de provisão", [{k:"nome", l:"Nome da linha", req:1}, {k:"valor", l:"Valor por mês (R$, opcional)", t:"num"}, {k:"inicio", l:"A partir de", t:"mes"}, {k:"n", l:"Por quantos meses", t:"num"}],
+  {inicio:NAV.fin, n:1}, v => { const t = agora(); const lid = uid("cl"); FIN().cartaoLinhas.push({id:lid, nome:v.nome, origem:"manual", ordem:linhasCartao().length + 1, upd:t, del:false});
+    if(v.valor) for(let i = 0; i < Math.max(1, Math.round(v.n || 1)); i++) setCelula(lid, addMes(v.inicio || NAV.fin, i), v.valor, t); });
+ACOES.ccFatDel = el => { const f = FIN().faturas.find(x => x.id === el.dataset.id); if(!f || !confirm(`Remover a fatura de ${nomeMes(f.mes)}? As parcelas futuras que ela lançou continuam (exclua as linhas se quiser).`)) return; excluirReg(FIN().faturas, f.id); alterou(); };
+
+/* leitura do PDF (pdf.js carregado só quando precisa) */
+async function carregarPdfJs(){
+  if(window.pdfjsLib) return window.pdfjsLib;
+  await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"; s.onload = res; s.onerror = () => rej(new Error("sem internet para ler o PDF")); document.head.appendChild(s); });
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  return window.pdfjsLib;
+}
+async function linhasDoPdf(buf, senha){
+  const lib = await carregarPdfJs(); const doc = await lib.getDocument({data:buf, password:senha || undefined}).promise; const saida = [];
+  const RV = /\d{1,3}(?:\.\d{3})*,\d{2}/;
+  for(let p = 1; p <= doc.numPages; p++){
+    const pg = await doc.getPage(p); const W = pg.getViewport({scale:1}).width; const tc = await pg.getTextContent();
+    const its = tc.items.filter(i => i.str && i.str.trim()).map(i => ({s:i.str, x:i.transform[4], y:i.transform[5]}));
+    const agrupa = arr => { arr.sort((a,b) => b.y - a.y || a.x - b.x); const ls = []; let cur = null;
+      for(const it of arr){ if(!cur || Math.abs(cur.y - it.y) > 2.5){ cur = {y:it.y, its:[]}; ls.push(cur); } cur.its.push(it); }
+      return ls.map(l => l.its.sort((a,b) => a.x - b.x).map(i => i.s).join(" ").replace(/\s+/g, " ").trim()); };
+    // fatura em duas colunas: muitas linhas com valor nas duas metades da página
+    const esq = its.filter(i => i.x < W/2), dir = its.filter(i => i.x >= W/2);
+    const ys = arr => new Set(arr.filter(i => RV.test(i.s)).map(i => Math.round(i.y)));
+    const yE = ys(esq), yD = ys(dir); let ambos = 0; for(const y of yE) if(yD.has(y)) ambos++;
+    if(ambos >= 4) saida.push(...agrupa(esq), ...agrupa(dir)); else saida.push(...agrupa(its));
+  }
+  return saida;
+}
+const numBR = s => Number(String(s).replace(/\./g, "").replace(",", "."));
+function analisarFatura(linhas){
+  const txt = linhas.join("\n"); let venc = null;
+  const mv = txt.match(/venc[a-zçã]*[^\d\n]{0,30}(\d{2})[\/.](\d{2})[\/.](\d{2,4})/i);
+  if(mv){ let y = +mv[3]; if(y < 100) y += 2000; venc = `${y}-${pad(+mv[2])}`; }
+  const mt = txt.match(/total\s+(?:d[ae]\s+)?(?:sua\s+|desta\s+)?fatura[^\d\n]{0,40}(\d{1,3}(?:\.\d{3})*,\d{2})/i);
+  const parc = [];
+  for(const l of linhas){
+    const mval = l.match(/(-?)\s*(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2})\s*(-?)\s*$/); if(!mval) continue;
+    if(mval[1] === "-" || mval[3] === "-") continue;
+    const valor = numBR(mval[2]); if(!(valor > 0)) continue;
+    let resto = l.slice(0, mval.index).trim().replace(/^\d{2}[\/.]\d{2}(?:[\/.]\d{2,4})?\s+/, "");
+    const mp = resto.match(/(?:parc(?:ela)?s?\.?\s*)?\b(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})\b(?!.*\b\d{1,2}\s*(?:\/|de)\s*\d{1,2}\b)/i); if(!mp) continue;
+    const x = +mp[1], y = +mp[2]; if(!(y >= 2 && y <= 72 && x >= 1 && x <= y)) continue;
+    const desc = (resto.slice(0, mp.index) + " " + resto.slice(mp.index + mp[0].length)).replace(/\b(parc(?:ela)?s?|parcelad[oa])\b\.?/ig, "").replace(/[-–·|]+\s*$/, "").replace(/\s+/g, " ").trim();
+    parc.push({desc:desc || "Compra parcelada", x, y, valor});
+  }
+  return {venc, total:mt ? numBR(mt[1]) : null, parc};
+}
+const pdfIn = document.createElement("input"); pdfIn.type = "file"; pdfIn.accept = "application/pdf,.pdf"; pdfIn.className = "hide"; document.body.appendChild(pdfIn);
+ACOES.ccPdf = () => { pdfIn.value = ""; pdfIn.click(); };
+pdfIn.addEventListener("change", async () => {
+  const f = pdfIn.files[0]; if(!f) return; const buf = await f.arrayBuffer(); toast("Lendo a fatura…");
+  let linhas = null, senha = null;
+  for(let tent = 0; tent < 3 && !linhas; tent++){
+    try{ linhas = await linhasDoPdf(buf.slice(0), senha); }
+    catch(e){ if(e && e.name === "PasswordException"){ senha = prompt(tent ? "Senha incorreta. Digite a senha do PDF da fatura:" : "Esta fatura tem senha (geralmente parte do CPF). Digite a senha do PDF:"); if(senha == null) return; }
+      else { toast("Não consegui ler o PDF: " + (e.message || e)); return; } }
+  }
+  if(!linhas) return;
+  previaFatura(analisarFatura(linhas), f.name);
+});
+function previaFatura(r, arquivo){
+  const mesF = r.venc || NAV.fin; const total = r.total;
+  const lin = r.parc.map((p, i) => { const falta = p.y - p.x;
+    return `<tr><td><input type="checkbox" data-pi="${i}" ${falta > 0 ? "checked" : "disabled"}></td><td><input class="cc-txt" data-pd="${i}" value="${esc(p.desc)}"></td><td class="n">${p.x}/${p.y}</td><td class="n">${nf(p.valor,2)}</td><td class="n">${falta > 0 ? `${falta} (${mesCurto(addMes(mesF,1))}${falta > 1 ? " a " + mesCurto(addMes(mesF, falta)) : ""})` : "última"}</td></tr>`; }).join("");
+  abrirModal(`<h3>Fatura lida: ${esc(arquivo)}</h3>
+    <div class="row" style="margin:8px 0 10px"><label class="f">Mês da fatura (vencimento)<input type="month" id="pfMes" value="${mesF}"></label><label class="f">Total da fatura (R$)<input type="text" inputmode="decimal" id="pfTot" value="${total != null ? v2(total) : ""}"></label></div>
+    ${r.venc ? "" : `<div class="banner">Não achei a data de vencimento no PDF. Confira o mês acima.</div>`}
+    ${r.parc.length ? `<p class="sub">${r.parc.length} compra(s) parcelada(s) encontrada(s). Desmarque o que não quiser e ajuste os nomes. Serão lançadas só as parcelas que ainda faltam.</p>
+      <div class="tw" style="max-height:46vh"><table><thead><tr><th></th><th>Compra</th><th class="n">Parcela</th><th class="n">Valor</th><th class="n">Faltam</th></tr></thead><tbody>${lin}</tbody></table></div>`
+      : `<div class="banner">Não encontrei compras parceladas (no formato “03/10” ou “parcela 3 de 10”) nesta fatura. Se ela tiver, me mande o PDF para eu ajustar o leitor ao modelo do seu banco.</div>`}
+    <div class="row" style="margin-top:14px"><span class="sp"></span><button class="btn" data-fechar>Cancelar</button><button class="btn pri" id="pfOk">Lançar parcelas futuras</button></div>`);
+  $("#pfMes").onchange = e => { r.venc = e.target.value || r.venc; previaFatura({...r, total:numIn($("#pfTot").value)}, arquivo); };
+  $("#pfOk").onclick = () => {
+    const mes = $("#pfMes").value || mesF; const tot = numIn($("#pfTot").value); const t = agora(); let nLin = 0, nCel = 0;
+    r.parc.forEach((p, i) => { const ck = $(`[data-pi="${i}"]`); if(!ck || !ck.checked) return; const falta = p.y - p.x; if(falta <= 0) return;
+      const nome = ($(`[data-pd="${i}"]`).value || p.desc).trim(); const mes1 = addMes(mes, -(p.x - 1));
+      const lid = "cl-f-" + hashStr(norm(p.desc) + "|" + p.valor.toFixed(2) + "|" + p.y + "|" + mes1);
+      let l = FIN().cartaoLinhas.find(z => z.id === lid);
+      if(!l){ l = {id:lid, nome:`${nome} (${p.y}x)`, origem:"fatura", parc:{x:p.x, y:p.y, valor:p.valor, mesFatura:mes, mes1}, upd:t, del:false}; FIN().cartaoLinhas.push(l); nLin++; }
+      else if(l.del){ l.del = false; l.upd = t; }
+      else { l.parc = {...(l.parc||{}), x:p.x, mesFatura:mes}; l.upd = t; }
+      for(let k = 1; k <= falta; k++){ const m = addMes(mes, k); if(valorCelula(lid, m) == null){ setCelula(lid, m, p.valor, t); nCel++; } }
+    });
+    const fid = "fat-" + mes; const ex = FIN().faturas.find(z => z.id === fid);
+    const reg = {id:fid, mes, total:tot, arquivo, parcelas:r.parc.length, upd:t, del:false}; if(ex) Object.assign(ex, reg); else FIN().faturas.push(reg);
+    fecharModal(); alterou(); toast(`Fatura de ${nomeMes(mes)}: ${nLin} compra(s) nova(s), ${nCel} parcela(s) futura(s) lançada(s)`);
+  };
+}
 
 RENDER["fin-reservas"] = () => {
   const cfg = FIN().config; const R = ativos(FIN().reservas);
@@ -1504,7 +1646,9 @@ function exportarModulo(){
     add("Saldos mensais", [...new Set(ativos(FIN().orcamento).map(o => o.mes))].sort().map(m => { const t = totOrc(m); return {Mês:m, Entradas:t.entP, Saídas:t.saiP, Saldo:saldoMes(m)}; }));
     add("Contas", ativos(FIN().contas).map(c => ({Conta:c.nome, Dia:c.dia, Valor:c.valor, Ativa:c.ativa === false ? "não" : "sim"})));
     add("Pagamentos", ativos(FIN().pagamentos).map(p => ({Conta:ct[p.conta], Mês:p.mes, Pago:p.pago ? "sim" : "não"})));
-    add("Cartão", ativos(FIN().cartao).sort((a,b) => a.mes.localeCompare(b.mes)).map(c => ({Mês:c.mes, Descrição:c.descricao, Valor:c.valor})));
+    const nomeLinha = Object.fromEntries(linhasCartao().map(l => [l.id, l]));
+    add("Cartão", ativos(FIN().cartao).filter(c => nomeLinha[c.linha]).sort((a,b) => a.mes.localeCompare(b.mes)).map(c => ({Mês:c.mes, Linha:nomeLinha[c.linha].nome, Origem:nomeLinha[c.linha].origem === "fatura" ? "fatura PDF" : "provisão", Valor:c.valor})));
+    add("Faturas", ativos(FIN().faturas).sort((a,b) => a.mes.localeCompare(b.mes)).map(f => ({Mês:f.mes, Total:f.total, Arquivo:f.arquivo, "Parcelas lidas":f.parcelas})));
     add("Reservas", ativos(FIN().reservas).map(r => ({Nome:r.nome, Saldo:r.saldo, Meta:r.meta, Liquidez:r.liquidez ? "sim" : "não", Atualizado:r.data})));
     add("Previdência", serie("previdencia").map(x => ({Mês:x.mes, "Aporte plan.":x.aportePlan, "Aporte real":x.aporteReal, "Saldo plan.":x.saldoPlan, "Saldo real":x.saldoReal})));
     add("Parcelados", ativos(FIN().parcelados).flatMap(p => (p.parcelas||[]).map((x,i) => ({Contrato:p.nome, Parcela:i+1, Data:x.data, Valor:x.valor, Pago:x.pago ? "sim" : "não"}))));
@@ -1539,7 +1683,8 @@ function telaConexao(msg){
     else abrirArquivoManual();
   }catch(e){ if(e.name !== "AbortError") toast("Não foi possível: " + e.message); } });
 }
-function iniciarUI(){ if(!B) return; indexar(); render(); }
+function migracoes(){ garantirModulos(); if(migrarCartao()){ B.atualizadoEm = agora(); cacheSalvar(); agendarSync(); } }
+function iniciarUI(){ if(!B) return; migracoes(); indexar(); render(); }
 async function iniciar(){
   lerDev();
   if(LS.get("vp.tema")) document.documentElement.dataset.theme = LS.get("vp.tema");
@@ -1555,7 +1700,7 @@ async function iniciar(){
     catch(e){ sync.estado = e.message === "login" ? "login" : "erro"; sync.erro = e.message; }
   }
   if(!B){ telaConexao(dev.modo === "arquivo" ? "Reabra o arquivo da base para continuar." : ""); return; }
-  cacheSalvar(); indexar(); render();
+  cacheSalvar(); migracoes(); indexar(); render();
   if(sync.pend || (dev.modo === "arquivo" && fh) || dev.modo === "onedrive") sincronizar();
   else if(dev.modo === "arquivo") { sync.estado = "reconectar"; rodape(); }
 }
